@@ -479,7 +479,6 @@ protected:
     int  fontheight(void) const         { return fontheight_; }
     int  fontdescent(void) const        { return fontdescent_; }
     int  charwidth(void) const          { return charwidth_; }
-    uchar colorbits_only(uchar inflags) const;
     void attrib(uchar val)              { attrib_    = val; }
     void charflags(uchar val)           { charflags_ = val; }
     void set_charflag(uchar val)        { charflags_ |= val; }
@@ -599,10 +598,11 @@ protected:
     uchar charflags(void) const { return charflags_; }
     Fl_Color fgcolor(void) const;
     Fl_Color bgcolor(void) const;
+    int fgcolor_index(void) const;
+    int bgcolor_index(void) const;
     // Return the length of this character in bytes (UTF-8 can be multibyte..)
     int length(void) const { return int(len_); }
-    double pwidth(void) const;
-    int pwidth_int(void) const;
+    int pwidth(int cell_width) const;
     // Clear the character to a 'space', charflags must be keept now!
     void clear(const CharStyle& style) { text_utf8(" ", 1, style); /*charflags_ = 0;*/ attrib_ = 0; }
     bool is_char(char c) const { return *text_ == c; }
@@ -905,6 +905,8 @@ private:
   bool           redraw_modified_;  // display modified; used by redraw_timer_cb() to rate limit redraws
   bool           redraw_timer_;     // if true, redraw timer is running
   PartialUtf8Buf pub_;              // handles Partial Utf8 Buffer (pub)
+
+  // various flags/state variables
   Utf8Char       last_char_;        // last plotted character (needed for repeat \e[##b)
   bool           line_graphics_;    // produce box drawing characters with j,k,l,m,n,q,x
   bool           alternate_buffer_; // flags use of alternate buffer with ESC[?1024h/l
@@ -919,10 +921,14 @@ private:
   bool           bracketed_paste_;  // flags "bracketed paste mode" (default: false)
   bool           disable_color_bleeding_; // flags use default (instead of current) color for scrolled line (default: false)
   Fl_Cursor      app_cursor_;       // current application cursor
+  RingBuffer     saved_ring_;       // saved states in alternate buffer mode
+  CharStyle      saved_char_style_[2];
+  Cursor         saved_cursor_;
 protected:
   bool           alternate_buffer() const  { return alternate_buffer_; }
   bool           bracketed_paste() const  { return bracketed_paste_; }
   bool           scroll_region_set() const { return ring_.scroll_top() || ring_.scroll_bottom(); }
+  bool           scroll_region_full() const { return ring_.scroll_top() && ring_.scroll_bottom(); }
   std::string    window_title_;     // buffer to store window title set from OSC command
   Fl_Rect        scrn_;             // terminal screen xywh inside box(), margins, and scrollbar
 
@@ -971,7 +977,7 @@ private:
 protected:
   CharStyle& current_style(void) const;
   void current_style(const CharStyle& sty);
-private:
+protected:
   int  x_to_glob_col(int X, int grow, int &gcol, bool &gcr) const;
   int  xy_to_glob_rowcol(int X, int Y, int &grow, int &gcol, bool &gcr) const;
 protected:
@@ -1060,6 +1066,8 @@ protected:
   void cursor_tab_left(int count=1);
   void save_cursor(void);
   void restore_cursor(void);
+  void save_attr(void);
+  void restore_attr(void);
   void on_cursor_blink(bool reset = false);
   static void cursor_blink(void *d);
   void set_cursor_style(int style);
@@ -1112,7 +1120,7 @@ protected:
   int handle_unknown_char(void);
   int handle_unknown_char(int drow, int dcol);
   // Drawing
-  const std::vector<Fl_Color> &draw_row_bg(int grow, int X, int Y) const;
+  void draw_row_bg(int grow, int X, int Y, std::vector<Fl_Color> &bg) const;
   void draw_row(int grow, int Y) const;
   void draw_buff(int Y) const;
 private:

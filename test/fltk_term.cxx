@@ -59,7 +59,8 @@ private:
 #endif
   int handle_dnd(int event);
   int handle_paste(const std::string &text);
-  void snap_to_grid(void);
+  static void resize_cb(void *d) { ((Fl_PTY_Terminal *)d)->resize_post_processing(); }
+  void resize_post_processing();
 protected:
   void write_pty(const char *buf_, size_t len);
   bool init();
@@ -85,7 +86,6 @@ public:
     Initially false, because application must be prepared for that.
   */
   void snap(bool v) { snap_ = v; }
-  static void snap_to_grid_cb(void *d);
 private:
   int    pty_master_fd_ = -1;
   bool   inited_        = false;
@@ -149,7 +149,7 @@ void Fl_PTY_Terminal::reset() {
 }
 
 Fl_PTY_Terminal::~Fl_PTY_Terminal() {
-  Fl::remove_timeout(snap_to_grid_cb, this);
+  Fl::remove_timeout(resize_cb, this);
 #ifdef _WIN32
 #if HAS_PSEUDO_CONSOLE
   if (_hPC) {
@@ -506,6 +506,9 @@ int Fl_PTY_Terminal::handle(int event) {
   };
 
   if (event == FL_KEYDOWN && pty_master_fd_ != -1) {
+    // Scroll terminal view to bottom (so input will be seen)
+    scrollbar->value(0);
+
     int key = Fl::event_key();
     int state = Fl::event_state();
 
@@ -519,12 +522,10 @@ int Fl_PTY_Terminal::handle(int event) {
        // Fl_Terminal can't handle character combining via 'Combining Accute Accent' (0xCC81)
        if (len && (!(len == 3 && (uchar)text[1] == 0xCC && (uchar)text[2] == 0x81))) {
          write_pty(text, len);
+        redraw_rate(1./10);
        }
        return 1;
     }
-
-    // Scroll terminal view to bottom (so input will be seen)
-    scrollbar->value(0);
 
     // Catch TAB key for auto completion
     if (key == FL_Tab) {
@@ -572,18 +573,22 @@ int Fl_PTY_Terminal::handle(int event) {
     // Arrow keys for command history (up/down) and Cursor navigation
     if (key == FL_Up) {
       write_pty((DECCKM() ? "\033OA" : "\033[A"), 3); // ANSI Escape-Code for Arror up
+      redraw_rate(1./30);
       return 1;
     }
     if (key == FL_Down) {
       write_pty((DECCKM() ? "\033OB" : "\033[B"), 3); // ANSI Escape-Code for Arrow down
+      redraw_rate(1./30);
       return 1;
     }
     if (key == FL_Right) {
       write_pty((DECCKM() ? "\033OC" :"\033[C"), 3); // ANSI Escape-Code for Arrow right
+      redraw_rate(1./30);
       return 1;
     }
     if (key == FL_Left) {
       write_pty((DECCKM() ? "\033OD" : "\033[D"), 3); // ANSI Escape-Code for Arrow left
+      redraw_rate(1./30);
       return 1;
     }
     if (key == FL_Delete) {
@@ -670,6 +675,7 @@ int Fl_PTY_Terminal::handle(int event) {
     int len = Fl::event_length();
     if (len > 0) {
       write_pty(text, len);
+      redraw_rate(1./10);
       return 1;
     }
   }
@@ -678,29 +684,6 @@ int Fl_PTY_Terminal::handle(int event) {
   }
 
   return Fl_Terminal::handle(event);
-}
-
-// Is called after a resize and tries to change the
-// dimensions to full character sizes.
-void Fl_PTY_Terminal::snap_to_grid(void) {
-  int cols = w_to_col(scrn_.w());
-  int rows = h_to_row(scrn_.h());
-  resize_display_columns(cols);       // change columns to screen width
-  default_tabstops();                 // reset tabstops to default 8 char
-  int W, H;
-  char_to_pixel_dimension(cols, rows, W, H); // align to character boundaries if on PTY
-  set_pty_size();
-  if (W != w() || H != h()) {
-    Fl_Group::size(W, H);             // IMPORTANT: tell bash the new disp_rows(), disp_cols()!
-    do_callback(this, nullptr, (Fl_Callback_Reason)Fl_Terminal::FL_REASON_SIZE_CHANGE);
-  }
-}
-
-// trigger resize to character boundaries
-/*static*/
-void Fl_PTY_Terminal::snap_to_grid_cb(void *d) {
-  Fl_PTY_Terminal *term = (Fl_PTY_Terminal *)d;
-  term->snap_to_grid();
 }
 
 void Fl_PTY_Terminal::toggle_default_colors() {
@@ -737,15 +720,26 @@ void Fl_PTY_Terminal::toggle_default_colors() {
 
 // Catch GUI-Resize and pass it on to the Bash
 void Fl_PTY_Terminal::resize(int X, int Y, int W, int H) {
-  // First let the base class change the GUI-Widget size
-  bool need_snap = w() != W || h() != H;
   Fl_Terminal::resize(X, Y, W, H);
-  if (snap_ && need_snap && !window()->maximize_active()) { // 'snap to character grid' set?
-    Fl::remove_timeout(snap_to_grid_cb, this);
-    Fl::add_timeout(0.1, snap_to_grid_cb, this);
-  }
+  Fl::remove_timeout(resize_cb, this);
+  Fl::add_timeout(0.1, resize_cb, this);
+}
 
+void Fl_PTY_Terminal::resize_post_processing() {
+  int cols = w_to_col(scrn_.w());
+  resize_display_columns(cols);       // change columns to screen width
+  default_tabstops();                 // reset tabstops to default 8 char
   set_pty_size();
+  if (snap_ && !window()->maximize_active()) { // 'snap to character grid' set?
+    int W, H;
+    int rows = h_to_row(scrn_.h());
+    char_to_pixel_dimension(cols, rows, W, H); // align to character boundaries if on PTY
+    if (W != w() || H != h()) {
+      // First let the base class change the GUI-Widget size
+      Fl_Group::size(W, H);             // IMPORTANT: tell bash the new disp_rows(), disp_cols()!
+      do_callback(this, nullptr, (Fl_Callback_Reason)Fl_Terminal::FL_REASON_SIZE_CHANGE);
+    }
+  }
 }
 
 void Fl_PTY_Terminal::set_pty_size() {
@@ -796,6 +790,7 @@ void Fl_PTY_Terminal::command(const char *cmd) {
   write_pty(cmd, strlen(cmd));
   write_pty("\n", 1);
 }
+
 // --snip--✂----------------Fl_PTY_Terminal.cxx-----------------------------
 
 //

@@ -547,13 +547,6 @@ Fl_Color Fl_Terminal::CharStyle::bgcolor(void) const {
   return bgcolor_;
 }
 
-// Return only the color bit flags
-//   Only the color bits of 'inflags' are modified with our color bits.
-//
-uchar Fl_Terminal::CharStyle::colorbits_only(uchar inflags) const {
-  return (inflags & ~COLORMASK) | (charflags_ & COLORMASK);   // add color bits only
-}
-
 void Fl_Terminal::CharStyle::fgcolor_xterm(uchar val, bool bright/* = false*/) {
   fgcolor_ = bright ? val + 8 : val;
   set_charflag(FG_XTERM);
@@ -615,7 +608,7 @@ void Fl_Terminal::Utf8Char::text_utf8(const char *text,
   text_utf8_(text, len);                       // updates text_, len_
   //issue 837 // fl_font(style.fontface(), style.fontsize()); // need font to calc UTF-8 width
   attrib_    = style.attrib();
-  charflags_ = style.colorbits_only(charflags_);
+  charflags_ = style.charflags();
   fgcolor_   = style.fgcolor();
   bgcolor_   = style.bgcolor();
 }
@@ -654,13 +647,20 @@ Fl_Color Fl_Terminal::Utf8Char::bgcolor(void) const {
   return Fl_Terminal::xterm_bg_color(bgcolor_);
 }
 
-// Return the width of this character in floating point pixels
-//
-//    WARNING: Uses current font, so assumes fl_font(face,size)
-//             has already been set to current font!
-//
-double Fl_Terminal::Utf8Char::pwidth(void) const {
-  return fl_width(text_, len_);
+// Return the foreground color as index, or -1
+int Fl_Terminal::Utf8Char::fgcolor_index(void) const {
+  if (fgcolor_ == NoColor) return -1;
+  if ((fgcolor_ == 0 && !(charflags_ & FG_XTERM)) || fgcolor_ > 16)
+    return -1;
+  return fgcolor_;
+}
+
+// Return the background color as index, or -1
+int Fl_Terminal::Utf8Char::bgcolor_index(void) const {
+  if (bgcolor_ == NoColor) return -1;
+  if ((bgcolor_ == 0 && !(charflags_ & BG_XTERM)) || bgcolor_ > 16)
+    return -1;
+  return bgcolor_;
 }
 
 // Return the width of this character in integer pixels
@@ -668,8 +668,12 @@ double Fl_Terminal::Utf8Char::pwidth(void) const {
 //    WARNING: Uses current font, so assumes fl_font(face,size)
 //             has already been set to current font!
 //
-int Fl_Terminal::Utf8Char::pwidth_int(void) const {
-  return int(fl_width(text_, len_) + 0.5);
+int Fl_Terminal::Utf8Char::pwidth(int cell_width) const {
+  int W = int(fl_width(text_, len_) + 0.5);
+  W += (cell_width - 1);   // adjust width to
+  W /= cell_width;         // multiple of
+  W *= cell_width;         // cell width
+  return W;
 }
 
 // Return color \p col, possibly influenced by BOLD or DIM attributes \p attr.
@@ -878,9 +882,10 @@ void Fl_Terminal::RingBuffer::scroll(int rows, const CharStyle& style) {
   //DEBUG ::printf("   ring::scroll(%d) top=%d bottom=%d\n", rows, scroll_top_, scroll_bottom_);
   int s = scroll_top_ ? scroll_top_ : 1;
   int e = scroll_bottom_ ? scroll_bottom_ : disp_rows();
-  if (s != 1 || e != disp_rows()) {
+  int dr = e - s + 1;
+  if (s != 1 && e != disp_rows()) {       // scroll in window only
     if (rows > 0) {
-      rows = clamp(rows, 1, e - s + 1);   // sanity
+      rows = clamp(rows, 1, dr);          // sanity
       //DEBUG ::printf("   scroll up %d, [%d/%d]\n", rows, s, e);
       for (int i = 0; i < rows; i++) {
         // scroll up, move lines from s + 1 till e up one line
@@ -892,7 +897,7 @@ void Fl_Terminal::RingBuffer::scroll(int rows, const CharStyle& style) {
       }
     }
     else if (rows < 0) {
-      rows = clamp(-rows, 1, e - s + 1);  // make rows positive + sane
+      rows = clamp(-rows, 1, dr);         // make rows positive + sane
       //DEBUG ::printf("   scroll down %d, [%d/%d]\n", rows, s, e);
       for (int i = 0; i < rows; i++) {
         // scroll down, move lines from s till e - 1 down one line
@@ -928,14 +933,24 @@ void Fl_Terminal::RingBuffer::scroll(int rows, const CharStyle& style) {
     //                                  \______/
     //                                   Simple
     //                                   Offset
-    rows = clamp(rows, 1, disp_rows());                        // sanity
+    rows = clamp(rows, 1, dr);                                 // sanity
     // Scroll up into history
     offset_adjust(rows);
     // Adjust hist_use, clamp to max
     hist_use_ = clamp(hist_use_ + rows, 0, hist_rows_);
+
+    // copy lines previously below bottom scroll region down to compensate offset adjust
+    if (e < disp_rows()) {
+      int srow = e - rows;
+      int drow = e;
+      for (int row = drow; row >= srow; --row) {
+        move_disp_row(srow, drow);
+      }
+    }
+
     // Clear exposed lines at bottom
-    int srow = (disp_rows() - rows) % disp_rows();
-    int erow = disp_rows() - 1;
+    int srow = (dr - rows) % dr;
+    int erow = e - 1;
     clear_disp_rows(srow, erow, style);
   } else {
     // Scroll down w/out affecting history
@@ -956,8 +971,8 @@ void Fl_Terminal::RingBuffer::scroll(int rows, const CharStyle& style) {
     //                             \______/
     //                              Memory
     //                               move
-    rows = clamp(-rows, 1, disp_rows());                  // make rows positive + sane
-    for (int row=disp_rows()-1; row>=0; row--) {          // start at end of disp and work up
+    rows = clamp(-rows, 1, dr);                           // make rows positive + sane
+    for (int row = e - 1; row >= s - 1; row--) {          // start at end of disp and work up
       int src_row = (row - rows);                         // src is offset #rows being scrolled
       int dst_row = row;                                  // dst is display
       if (src_row >= 0) move_disp_row(src_row, dst_row);  // ok to move row? move row down
@@ -1901,13 +1916,13 @@ int Fl_Terminal::x_to_glob_col(int X, int grow, int &gcol, bool &gcr) const {
   int cx = scrn_.x();                               // leftmost char x position
   const Utf8Char *u8c = utf8_char_at_glob(grow, 0);
   for (gcol=0; gcol<ring_cols(); gcol++,u8c++) {    // walk the cols looking for X
-    u8c->fl_font_set(*current_style_);              // pwidth_int() needs fl_font set
-    int cx2 = cx + u8c->pwidth_int();               // char x2 (right edge of char)
+    u8c->fl_font_set(*current_style_);              // pwidth() needs fl_font set
+    int cx2 = cx + u8c->pwidth(current_style_->charwidth()); // char x2 (right edge of char)
     if (X >= cx && X < cx2) {
       gcr = (X > ((cx+cx2)/2));                     // X is in right half of character
       return 1;                                     // found? return with gcol and gcr set
     }
-    cx += u8c->pwidth_int();                        // move cx to start x of next char
+    cx += u8c->pwidth(current_style_->charwidth()); // move cx to start x of next char
   }
   gcol = ring_cols()-1;                             // don't leave larger than #cols
   return 0;                                         // not found
@@ -2265,6 +2280,7 @@ void Fl_Terminal::select_word(int grow, int gcol) {
     for (i=c; i<n-2; i++) if (row[i+1].text_utf8()[0]==' ') break;
     c1 = i;
   }
+  r = normalize(r, ring_rows()); // NOTE: should this be done in Selection class?
   select_.select(r, c0, r, c1);
 }
 
@@ -2287,7 +2303,7 @@ void Fl_Terminal::scroll(int rows) {
   if (disable_color_bleeding_)           // set at auto-wrap (that's what gnome terminal does)
     style.sgr_reset();                   // fill scrolled line with default color
   ring_.scroll(rows, style);
-  if (scroll_region_set()) return;       // application has taken over
+  if (scroll_region_full()) return;      // application has taken over
   if (rows > 0) update_scrollbar();      // scroll up? changes hist, so scrollbar affected
   else          clear_mouse_selection(); // scroll dn? clear mouse select; it might wrap ring
 }
@@ -2313,7 +2329,7 @@ void Fl_Terminal::insert_rows(int count) {
     for (int dcol=0; dcol<disp_cols(); dcol++)
       dst++->clear(*current_style_);
   }
-  if (scroll_region_set()) return;
+  if (scroll_region_full()) return;
   clear_mouse_selection();
 }
 
@@ -2338,7 +2354,7 @@ void Fl_Terminal::delete_rows(int count) {
     for (int dcol=0; dcol<disp_cols(); dcol++)
       dst++->clear(*current_style_);
   }
-  if (scroll_region_set()) return;
+  if (scroll_region_full()) return;
   clear_mouse_selection();
 }
 
@@ -2621,11 +2637,10 @@ void Fl_Terminal::cursor_down(int count,      ///< Number of lines to move curso
                              ) {
   //DEBUG ::printf("cursor_down(%d) scroll=%d\n", count, do_scroll);
   count = clamp(count, 1, ring_rows());        // sanity
-  int bottom = disp_rows();
-  if (ring_.scroll_bottom()) bottom -= (disp_rows() - ring_.scroll_bottom());
+  int bottom = ring_.scroll_bottom() ? ring_.scroll_bottom() : disp_rows(); // scroll region?
   while (count-- > 0) {
     if (cursor_.down() >= bottom) {            // hit screen bottom?
-      cursor_.row(disp_rows() - 1);            // clamp
+      cursor_.row(bottom - 1);                 // clamp
       if (!do_scroll) break;                   // don't scroll? done
       scroll(1);                               // scroll up 1 row to make room for new line
     }
@@ -2719,6 +2734,16 @@ void Fl_Terminal::restore_cursor(void) {
   escseq.restore_cursor(row, col);
   if (row != -1 && col != 1)         // restore only if previously saved
     { cursor_.row(row); cursor_.col(col); }
+}
+
+/// Save current attributes. Used by ESC [ 7
+void Fl_Terminal::save_attr(void) {
+  saved_char_style_[1] = *current_style_;
+}
+
+/// Restore attributes. Used by ESC [ 8
+void Fl_Terminal::restore_attr(void) {
+  *current_style_ = saved_char_style_[1];
 }
 
 void Fl_Terminal::on_cursor_blink(bool reset/*=false*/) {
@@ -2869,6 +2894,29 @@ bool Fl_Terminal::is_ctrl(char c) {
   return ((c >= 0x00) && (c < 0x20)) ? true : false;
 }
 
+// get rgb from 6x6x6 color cube index 0..255
+static Fl_Color color_cube(uchar val) {
+  uchar r, g, b;
+  if (val >= 16 && val <= 231) {             // 6x6x6 color cube index
+    val -= 16;
+    r = val / 36;                            // index red 0..5
+    g = (val % 36) / 6;                      // index green 0..5
+    b = val % 6;                             // index blue 0..5
+    static const int intensity[] = { 0, 95, 135, 175, 215, 255 };
+    r = intensity[r];
+    g = intensity[g];
+    b = intensity[b];
+  }
+  else if (val >= 232 && val <= 255) {       // grayscale intensity
+    r = g = b = 8 + (val - 232) * 10;
+  }
+  else {
+    Fl::get_color(val, r, g, b);             // from FLTK standard palette
+  }
+  //DEBUG fprintf(stderr, "color cube color %d: %d/%d/%d\n", (int)val, (int)r, (int)g, (int)b);
+  return rgb(r, g, b);
+}
+
 // Handle ESC[m sequences.
 //    This is different from the others in that the list of vals
 //    separated by ;'s can be long, to allow combining multiple mode
@@ -2914,43 +2962,18 @@ void Fl_Terminal::handle_SGR(void) {     // ESC[...m?
         continue;                                       // continue loop to parse more vals
       case 5:
         if (val < 16) {                                 // Xterm standard colors
-           unsigned char cr, cg, cb;
-           if (rgbcode == 38) {                         // use builtin fg table
-              current_style_->fgcolor_xterm(val%8, val >= 8);
-              rgbcode = rgbmode = 0;
-              continue;
-           }
-           else if (rgbcode == 48) {                    // use builtin bg table
-              current_style_->bgcolor_xterm(val%8, val >= 8);
-              rgbcode = rgbmode = 0;
-              continue;
-           }
-           else {
-             Fl::get_color(val, cr, cg, cb);            // from FLTK standard palette
-           }
-           r = cr;
-           g = cg;
-           b = cb;
+          if (rgbcode == 38) current_style_->fgcolor_xterm(val%8, val >= 8); // use builtin fg table
+          if (rgbcode == 48) current_style_->bgcolor_xterm(val%8, val >= 8); // use builtin bg table
+          rgbcode = rgbmode = 0;
+          continue;
         }
-        else if (val >= 16 && val <= 231) {             // 6x6x6 color cube index
-          val -= 16;
-          int rl = val / 36;                            // index red 0..5
-          int gl = (val % 36) / 6;                      // index green 0..5
-          int gb = val % 6;                             // index blue 0..5
-          static const int intensity[] = {0, 95, 135, 175, 215, 255};
-          r = intensity[rl];                            // extract color values
-          g = intensity[gl];                            // from table
-          b = intensity[gb];
+        else if (val <= 255) {                          // 6x6x6 color cube index
+          Fl_Color rgb = color_cube(val);
+          if (rgbcode == 38) current_style_->fgcolor(rgb);
+          if (rgbcode == 48) current_style_->bgcolor(rgb);
         }
-        else if (val >= 232 && val <= 255) {            // grayscale intensity
-          int v = 8 + (val - 232) * 10;
-          r = g = b = v;
-        }
-        //DEBUG fprintf(stderr, "color cube %d color: %d/%d/%d\n", rgbcode, r, g, b);
-        if (rgbcode == 38) current_style_->fgcolor(r, g, b);
-        if (rgbcode == 48) current_style_->bgcolor(r, g, b);
-        rgbcode = rgbmode = 0;
-        continue;
+       rgbcode = rgbmode = 0;
+       continue;
     }
     if (val < 10) {                                     // Set attribute? (bold,underline..)
       switch (val) {
@@ -3090,23 +3113,20 @@ bool Fl_Terminal::osc_command(const char *cmd) {
 */
 void Fl_Terminal::toggle_alternate_buffer(bool on) {
   if (alternate_buffer_ == on) return; // safety check
-  static RingBuffer saved_ring;
-  static CharStyle saved_char_style;
-  static Cursor saved_cursor;
   alternate_buffer_ = on;
   if (alternate_buffer_) {
     // Switch to alternate buffer
     //DEBUG fprintf(stderr, "Use alternate buffer\n");
-    saved_ring = ring_;
-    saved_char_style = *current_style_;
-    saved_cursor = cursor_;
+    saved_ring_ = ring_;
+    saved_char_style_[0] = *current_style_;
+    saved_cursor_ = cursor_;
     history_lines(0);
   } else {
     // Return from alternate buffer
     //DEBUG fprintf(stderr, "Exit alternate buffer\n");
-    ring_ = saved_ring;
-    *current_style_ = saved_char_style;
-    cursor_ = saved_cursor;
+    ring_ = saved_ring_;
+    *current_style_ = saved_char_style_[0];
+    cursor_ = saved_cursor_;
     resize(x(), y(), w(), h());
     // handle background color changed while in alternate buffer
     if (color() != current_style_->ctrstcolor()) {
@@ -3411,8 +3431,12 @@ cup:
       case 'E': cursor_crlf();             break;// <ESC>E - do a crlf
       case 'H': set_tabstop();             break;// <ESC>H - set a tabstop
       case 'M': cursor_up(1, true);        break;// <ESC>M - (RI) Reverse Index (up w/scroll)
-      case 's': save_cursor();             break;// <ESC>7 - save cur pos (xterm+gnome)
-      case 'u': restore_cursor();          break;// <ESC>8 - restore cur pos (xterm+gnome)
+      case 's': save_attr();                     // <ESC>7 - save attr + cur pos (xterm+gnome)
+                save_cursor();
+                break;
+      case 'u': restore_attr();                  // <ESC>8 - restore attr + cur pos (xterm+gnome)
+                restore_cursor();
+                break;
       case '(': line_graphics_ = escseq.buf()[2] == '0'; break;
       case ']': if (osc_command(&escseq.buf().c_str()[2])) break;
       // ignore artefacts from ESC] parsing with ST end marker (ESC\)
@@ -3531,6 +3555,10 @@ const Fl_Terminal::Utf8Char* Fl_Terminal::utf8_char_at_glob(int grow, int gcol) 
 */
 void Fl_Terminal::plot_char(const char *text, int len, int drow, int dcol) {
   Utf8Char *u8c = u8c_disp_row(drow) + dcol;
+  if (text && len == 0) { // allow special case: zero width char to compensate chars with 2-cell width
+    u8c->text_utf8("", 0, *current_style_);
+    return;
+  }
   if (!text || len<1) {
 fail:
     handle_unknown_char(drow, dcol);
@@ -3617,6 +3645,11 @@ void Fl_Terminal::print_char(const char *text, int len/*=-1*/) {
     if (!validate_cursor(do_scroll)) return;
     insert_mode_ ? insert_char(text, len, 1) : plot_char(text, len, cursor_row(), cursor_col());
     cursor_right(1, do_scroll);
+    // special case: chars with 2-cell width need compensation with a zero width cell
+    if (last_char_.pwidth(current_style_->charwidth()) > current_style_->charwidth()) {
+       insert_mode_ ? insert_char("", 0, 1) : plot_char("", 0, cursor_row(), cursor_col());
+       cursor_right(1, do_scroll);
+    }
   }
 }
 
@@ -3699,6 +3732,7 @@ void Fl_Terminal::append_utf8(const char *buf, int len/*=-1*/) {
 
   // For sure buf is now pointing at a valid char, so walk to end of buffer
   const char *p = buf;                      // ptr to walk buffer
+  last_char_.fl_font_set(*current_style_);  // pwidth() needs fl_font set
   while (len>0) {
     const int clen = fl_utf8len(*p);        // save byte length of char
     if (clen == -1) {                       // Encountered invalid UTF-8?
@@ -3740,6 +3774,7 @@ void Fl_Terminal::append_utf8(const char *buf, int len/*=-1*/) {
 */
 void Fl_Terminal::append_ascii(const char *s) {
   if (!s) return;
+  last_char_.fl_font_set(*current_style_);  // pwidth() needs fl_font set
   while ( *s ) print_char(*s++);            // handles display_modified()
   display_modified();
   if (redraw_style_ != RATE_LIMITED) {
@@ -4134,17 +4169,16 @@ void  Fl_Terminal::hscrollbar_style(ScrollbarStyle val) {
  \param[in] grow row number
  \param[in] X, Y top left corner of the row in FLTK coordinates
 
-  Returns the actually used bg colors for this row, which are needed
-  to find a suitable fg color for each cell in the main draw method.
+  Fills the referenced bg vector with the actually used bg colors for this row,
+  which are needed to find a suitable fg color for each cell in the main draw method.
 */
-const std::vector<Fl_Color> &Fl_Terminal::draw_row_bg(int grow, int X, int Y) const {
+void Fl_Terminal::draw_row_bg(int grow, int X, int Y, std::vector<Fl_Color> &bg) const {
   int bg_h = current_style_->fontheight();
   int bg_y = Y;
   Fl_Color bg_col;
   int pwidth    = 9;
   int start_col = hscrollbar->visible() ? hscrollbar->value() : 0;
   int end_col   = disp_cols();
-  static std::vector<Fl_Color> bg;
   bg.resize(end_col - start_col);
   size_t off = 0;
   const Utf8Char *u8c = u8c_ring_row(grow) + start_col;   // start of spec'd row
@@ -4152,10 +4186,10 @@ const std::vector<Fl_Color> &Fl_Terminal::draw_row_bg(int grow, int X, int Y) co
   for (int gcol=start_col; gcol<end_col; gcol++,u8c++) {  // walk columns
     // Attribute changed since last char?
     if (gcol==0 || u8c->attrib() != lastattr) {
-      u8c->fl_font_set(*current_style_);                  // pwidth_int() needs fl_font set
+      u8c->fl_font_set(*current_style_);                  // pwidth() needs fl_font set
       lastattr = u8c->attrib();
     }
-    pwidth = u8c->pwidth_int();
+    pwidth = u8c->pwidth(current_style_->charwidth());
     bool inverse = (u8c->attrib() & Fl_Terminal::INVERSE);   // Inverse mode?
     if (select_.dynamic_color()) {                           // use dynamic selection colors for each character?
       if (is_inside_selection(grow, gcol)) {                 // text in mouse select?
@@ -4182,7 +4216,6 @@ const std::vector<Fl_Color> &Fl_Terminal::draw_row_bg(int grow, int X, int Y) co
     else bg[off++] = Fl_Group::color();
     X += pwidth;                                          // advance X to next char
   }
-  return bg;
 }
 
 /**
@@ -4195,8 +4228,8 @@ const std::vector<Fl_Color> &Fl_Terminal::draw_row_bg(int grow, int X, int Y) co
 void Fl_Terminal::draw_row(int grow, int Y) const {
   // Draw background color spans, if any
   int X = scrn_.x();
-  const std::vector<Fl_Color> &bg =
-    draw_row_bg(grow, X, Y); // => the used bg colors for each cell in the row
+  std::vector<Fl_Color> bg;
+  draw_row_bg(grow, X, Y, bg); // bg holds the used bg colors for each cell in the row
   size_t off = 0;
   // Draw foreground text
   int  baseline = Y + current_style_->fontheight() - current_style_->fontdescent();
@@ -4208,7 +4241,7 @@ void Fl_Terminal::draw_row(int grow, int Y) const {
 //  int  strikeout_y = baseline - (current_style_->fontheight() / 4);
 //  int  underline_y = baseline + (current_style_->fontheight() / 5);
   int  strikeout_y = baseline - (current_style_->fontheight() / 3);
-  int  underline_y = baseline;
+  int  underline_y = baseline + 1;
   uchar lastattr = -1;
   bool  is_cursor;
   bool  is_selection;
@@ -4223,10 +4256,10 @@ void Fl_Terminal::draw_row(int grow, int Y) const {
     is_selection = is_inside_selection(grow, gcol);
     // Attribute changed since last char?
     if (u8c->attrib() != lastattr) {
-      u8c->fl_font_set(*current_style_);                  // pwidth_int() needs fl_font set
+      u8c->fl_font_set(*current_style_);                  // pwidth() needs fl_font set
       lastattr = u8c->attrib();
     }
-    int pwidth = u8c->pwidth_int();
+    int pwidth = u8c->pwidth(current_style_->charwidth());
     // DRAW CURSOR according to cursor type
     Fl_Color cbg(cursorbgcolor());
     if (is_cursor) {
