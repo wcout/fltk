@@ -720,19 +720,23 @@ void Fl_PTY_Terminal::toggle_default_colors() {
 
 // Catch GUI-Resize and pass it on to the Bash
 void Fl_PTY_Terminal::resize(int X, int Y, int W, int H) {
+  int ow = w();
+  int oh = h();
   Fl_Terminal::resize(X, Y, W, H);
   Fl::remove_timeout(resize_cb, this);
-  Fl::add_timeout(0.1, resize_cb, this);
-}
-
-void Fl_PTY_Terminal::resize_post_processing() {
+  if (ow == w() && oh == h()) return;
   int cols = w_to_col(scrn_.w());
   resize_display_columns(cols);       // change columns to screen width
   default_tabstops();                 // reset tabstops to default 8 char
   set_pty_size();
+  Fl::add_timeout(0.1, resize_cb, this);
+}
+
+void Fl_PTY_Terminal::resize_post_processing() {
   if (snap_ && !window()->maximize_active()) { // 'snap to character grid' set?
     int W, H;
     int rows = h_to_row(scrn_.h());
+    int cols = w_to_col(scrn_.w());
     char_to_pixel_dimension(cols, rows, W, H); // align to character boundaries if on PTY
     if (W != w() || H != h()) {
       // First let the base class change the GUI-Widget size
