@@ -808,7 +808,9 @@ void Fl_PTY_Terminal::command(const char *cmd) {
 #include <cstdlib>
 #include <FL/Fl.H>
 #include <FL/Fl_Double_Window.H>
+#include <FL/filename.H>
 
+#define APPNAME "fltk_term"
 static const int BORDER = 0; // border between window and terminal widget
 static int log_ = 0;
 static int no_splash = 0;
@@ -819,9 +821,11 @@ static int columns = 80;
 static int rows = 25;
 static Fl_Color color = fl_rgb_color(FL_WHITE);
 static int fontsize = 0;
+static std::string fontname;
 static int alt_colors = 0;
 static std::string cmd; // initial command (none)
 static std::string splash; // splash screen
+static Fl_Preferences prefs(Fl_Preferences::USER_L, APPNAME, APPNAME);
 
 void parse_command_line(int argc, char *argv[]) {
   auto geometry = [&](const std::string &s, int &W, int &H) ->void {
@@ -837,7 +841,6 @@ void parse_command_line(int argc, char *argv[]) {
     }
   };
   auto set_font =[&](const char *font) ->int {
-    static std::string fontname;
     fontname = font;
     int fontsize = 0;
     size_t pos;
@@ -882,28 +885,30 @@ void parse_command_line(int argc, char *argv[]) {
       if (o == 'D') {
         color = 0x10101000; // dark mode
       }
-      test_arg(argv[i], 'l', log_);
-      test_arg(argv[i], 't', no_set_term);
-      test_arg(argv[i], 's', no_splash);
-      test_arg(argv[i], 'c', alt_colors);
+      if (test_arg(argv[i], 'l', log_)) continue;
+      if (test_arg(argv[i], 't', no_set_term)) continue;
+      if (test_arg(argv[i], 's', no_splash)) continue;
+      if (test_arg(argv[i], 'c', alt_colors)) continue;
       if (i + 1 < argc) { // options with parameter
         switch (o) {
           case 'h':
             if (argv[++i][0] >= '0' && argv[i][0] <= '9') {
               history_lines = atoi(argv[i]);
             }
-            break;
+            continue;
           case 'g':
             geometry(argv[++i], columns, rows);
-            break;
+            continue;
           case 'F':
             fontsize = set_font(argv[++i]);
-            break;
+            continue;
           case 'L':
             logfile = fopen(argv[++i], "w");
-            break;
+            continue;
         }
       }
+      fprintf(stderr, "Invalid option '%s'\n", argv[i]);
+      exit(-1);
     }
   }
 } //parse_command_line
@@ -945,6 +950,19 @@ const std::string create_splash(Fl_PTY_Terminal &term) {
 }
 
 int main(int argc, char** argv) {
+  char buf[FL_PATH_MAX];
+  prefs.filename(buf, sizeof(buf) - 1);
+  std::string prefs_env = "FLTK_TERM_PREFS=" + (std::string)buf;
+  fl_putenv(prefs_env.c_str());
+  prefs.get("columns", columns, 80);
+  prefs.get("rows", rows, 25);
+  int c;
+  prefs.get("color", c, fl_rgb_color(FL_WHITE));
+  color = (Fl_Color)c;
+  prefs.get("alt_colors", alt_colors, 0);
+  prefs.get("fontname", fontname, "");
+  prefs.get("fontsize", fontsize, 0);
+  prefs.get("history-lines", history_lines, -1);
   parse_command_line(argc, argv);
 #ifdef _WIN32
   Fl::lock();
@@ -977,7 +995,7 @@ int main(int argc, char** argv) {
 
   // create window in just the right size
   Fl_Double_Window win(term_w + 2 * BORDER, term_h + 2 * BORDER, "FLTK Terminal");
-  win.xclass("fltk_term");
+  win.xclass(APPNAME);
   win.add(term); // now add the terminal to it
   win.resizable(term);
 
@@ -1056,6 +1074,13 @@ int main(int argc, char** argv) {
   if (logfile) {
     fclose(logfile);
   }
+  prefs.set("columns", terminal->display_columns());
+  prefs.set("rows", terminal->display_rows());
+  prefs.set("color", (int)terminal->color());
+  prefs.set("alt_colors", alt_colors);
+  prefs.set("fontname", fontname.c_str());
+  prefs.set("fontsize", fontsize);
+  prefs.set("history-lines", history_lines);
   delete terminal;
   return result;
 }
