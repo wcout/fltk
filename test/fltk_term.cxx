@@ -724,11 +724,11 @@ void Fl_PTY_Terminal::resize(int X, int Y, int W, int H) {
   int oh = h();
   Fl_Terminal::resize(X, Y, W, H);
   Fl::remove_timeout(resize_cb, this);
-  if (ow == w() && oh == h()) return;
   int cols = w_to_col(scrn_.w());
   resize_display_columns(cols);       // change columns to screen width
   default_tabstops();                 // reset tabstops to default 8 char
   set_pty_size();
+  if (ow == w() && oh == h()) return;
   Fl::add_timeout(0.1, resize_cb, this);
 }
 
