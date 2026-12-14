@@ -841,16 +841,13 @@ void parse_command_line(int argc, char *argv[]) {
       H = h;
     }
   };
-  auto set_font =[&](const char *font) ->int {
+  auto get_font =[&](const char *font) ->int {
     fontname = font;
     int fontsize = 0;
     size_t pos;
     if ((pos = fontname.find("::")) != std::string::npos) {
       fontsize = atoi(&fontname.c_str()[pos + 2]);
       fontname.erase(pos);
-    }
-    if (fontname.size()) {
-      Fl::set_font(FL_COURIER, fontname.c_str());
     }
     return fontsize;
   };
@@ -901,7 +898,7 @@ void parse_command_line(int argc, char *argv[]) {
             geometry(argv[++i], columns, rows);
             continue;
           case 'F':
-            fontsize = set_font(argv[++i]);
+            fontsize = get_font(argv[++i]);
             continue;
           case 'L':
             logfile = fopen(argv[++i], "w");
@@ -992,6 +989,9 @@ int main(int argc, char** argv) {
   term.margin(2);
   term.snap(true); // allow 'snap to character grid'
   term.logging(log_, logfile ? logfile : stderr);
+  if (fontname.size()) {
+    Fl::set_font(FL_COURIER, fontname.c_str());
+  }
   term.textsize(fontsize > 0 ? fontsize : 18);
   term.hscrollbar_style(Fl_Terminal::SCROLLBAR_OFF);
   term.scrollbar_size(6);
