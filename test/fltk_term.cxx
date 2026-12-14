@@ -809,6 +809,7 @@ void Fl_PTY_Terminal::command(const char *cmd) {
 #include <FL/Fl.H>
 #include <FL/Fl_Double_Window.H>
 #include <FL/filename.H>
+#include <FL/fl_ask.H>
 
 #define APPNAME "fltk_term"
 static const int BORDER = 0; // border between window and terminal widget
@@ -949,6 +950,13 @@ const std::string create_splash(Fl_PTY_Terminal &term) {
   return os.str();
 }
 
+class MyTerminal : public Fl_PTY_Terminal {
+public:
+  MyTerminal(int x, int y, int w, int h, const char *l = 0) : Fl_PTY_Terminal(x, y, w, h, l) {}
+  bool alternate_buffer() const { return Fl_Terminal::alternate_buffer(); }
+  bool scroll_region_set() const { return Fl_Terminal::scroll_region_set(); }
+};
+
 int main(int argc, char** argv) {
   char buf[FL_PATH_MAX];
   prefs.filename(buf, sizeof(buf) - 1);
@@ -974,8 +982,8 @@ int main(int argc, char** argv) {
 #endif
 
   // we must create terminal on heap, otherwise FLTK's auto-deleter chokes...
-  Fl_PTY_Terminal *terminal = new Fl_PTY_Terminal(0, 0, 100, 100); // create smaller than will be later
-  Fl_PTY_Terminal &term = *terminal;
+  MyTerminal *terminal = new MyTerminal(0, 0, 100, 100); // create smaller than will be later
+  MyTerminal &term = *terminal;
   if (!term.inited()) {
     fprintf(stderr, "Failed to initialize PTY backend\n");
     return 1;
@@ -1003,12 +1011,26 @@ int main(int argc, char** argv) {
   term.resize(BORDER, BORDER, term_w, term_h); // resize to full window size
   win.end();
   win.show(/*argc, argv*/);
+  win.callback([](Fl_Widget *wgt, void *d) { // window close callback
+    // poor mans check, if terminals might run a process currently
+    Fl_Window *win  = (Fl_Window *)wgt;
+    MyTerminal *term = (MyTerminal *)d;
+    // if a terminal application uses the alternate buffer or a scroll region
+    // the terminal is definitely not idling currenty...
+    if (term->alternate_buffer() || term->scroll_region_set()) {
+      fl_message_title(APPNAME);
+      fl_alert("There are open processes.\n");
+      return; // don't close window
+    }
+    // close window
+    win->hide();
+  }, &term);
 
   ::printf("PTTY %d x %d\n", term.display_columns(), term.display_rows());
 
   term.callback([](Fl_Widget *wgt, void *d) {
     const char *buf = (const char *)d;
-    Fl_PTY_Terminal *term = (Fl_PTY_Terminal *)wgt;
+    MyTerminal *term = (MyTerminal *)wgt;
     int reason = Fl::callback_reason();
     switch (reason) {
       case Fl_Terminal::FL_REASON_TITLE_CHANGE: {  // window title has changed
@@ -1027,7 +1049,7 @@ int main(int argc, char** argv) {
       case Fl_Terminal::FL_REASON_SIZE_CHANGE:     // terminal size changed by reset
         term->window()->size(term->w() + 2 * BORDER, term->h() + 2 * BORDER);
         return;
-      case Fl_PTY_Terminal::FL_REASON_PTY_STOPPED: // bash quitted
+      case MyTerminal::FL_REASON_PTY_STOPPED: // bash quitted
         term->window()->hide();
         return;
       default:                                     // ANSI command not implemented
@@ -1048,7 +1070,7 @@ int main(int argc, char** argv) {
   if (cmd.size() || splash.size()) {
     // delay command to let terminal initialize completely before
     Fl::add_timeout(0.2, [](void *d) {
-      Fl_PTY_Terminal *term = (Fl_PTY_Terminal *)d;
+      MyTerminal *term = (MyTerminal *)d;
       cmd.size() ? term->command(cmd.c_str()) : term->append_utf8(splash.c_str());
       if (splash.size()) {
         bool wait = true;
@@ -1087,7 +1109,7 @@ int main(int argc, char** argv) {
 #else // HAS_PSEUDO_CONSOLE
 #include <FL/fl_ask.H>
 int main() {
-  fl_message_title("fltk_term");
+  fl_message_title(APPNAME);
   fl_alert("WIN32 version not supported!\n(need WIN10/6 or higher)");
 }
 #endif
