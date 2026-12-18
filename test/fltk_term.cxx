@@ -968,6 +968,7 @@ int main(int argc, char** argv) {
   prefs.get("fontname", fontname, "");
   prefs.get("fontsize", fontsize, 0);
   prefs.get("history-lines", history_lines, -1);
+  prefs.get("no_splash", no_splash, 0);
   parse_command_line(argc, argv);
 #ifdef _WIN32
   Fl::lock();
@@ -1103,6 +1104,7 @@ int main(int argc, char** argv) {
   prefs.set("fontname", fontname.c_str());
   prefs.set("fontsize", fontsize);
   prefs.set("history-lines", history_lines);
+  prefs.set("no_splash", no_splash);
   delete terminal;
   return result;
 }
