@@ -3226,7 +3226,6 @@ void Fl_Terminal::handle_escseq(char c) {
           do_callback(this, (void *)buf, (Fl_Callback_Reason)FL_REASON_NOT_IMPL_PRIV);
         }
       }
-      return;
     } else if (escseq.buf()[2] == '<') {
         goto not_implemented; // ignore artefact from ESC[< button;X;Y;M/m mouse report mode
     }
